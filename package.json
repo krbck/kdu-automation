@@ -4,7 +4,12 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test \"test/unit/*.test.js\"",
+    "migrate:claims": "node scripts/migrate-claims.js",
+    "rules:build": "node rules/build.js",
+    "test:rules": "node rules/build.js && firebase emulators:exec --only database --project demo-kdu-rules \"node --test test/rules/*.test.js\"",
+    "migrate:user-access": "node scripts/migrate-user-access.js",
+    "seed:notify-state": "node scripts/seed-notify-state.js"
   },
   "keywords": [],
   "author": "",
@@ -18,5 +23,10 @@
     "express": "^5.2.1",
     "firebase-admin": "^14.5.1",
     "ioredis": "^6.1.0"
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^5.0.2",
+    "firebase": "^12.19.0",
+    "firebase-tools": "^15.38.1"
   }
 }

@@ -34,6 +34,23 @@ jobs:
           TAG="${DATE}.${{ github.run_number }}"
           echo "tag=$TAG" >> $GITHUB_OUTPUT
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Test
+        run: |
+          # Unit tests + RTDB rules tests (database emulator). Image is built only if both pass.
+          npm ci
+          npm test
+          npm run test:rules
+
       - name: Build Image
         run: |
           IMAGE=ghcr.io/${{ github.repository }}:${{ steps.tag.outputs.tag }}

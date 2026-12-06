@@ -8,6 +8,21 @@ const { Queue, Worker } = require('bullmq');
 const { createBullBoard } = require('@bull-board/api');
 const { BullMQAdapter } = require('@bull-board/api/bullMQAdapter');
 const { ExpressAdapter } = require('@bull-board/express');
+const { getAuth } = require('firebase-admin/auth');
+const { autoClientKey, createClientIfAbsent } = require('./lib/clientKey');
+const { createAdminRequestHandler } = require('./lib/adminRequestHandler');
+const { createNotifier } = require('./lib/notifier');
+const { createMaintenance } = require('./lib/maintenance');
+const { closeWorkers } = require('./lib/shutdown');
+const { createHealth } = require('./lib/heartbeat');
+const { createShutdown } = require('./lib/shutdown');
+const { podName } = require('./lib/claimTx');
+
+const POD_NAME = podName();
+const shutdown = createShutdown({});
+// Firebase listeners to detach on shutdown: [ref/query, event, callback]
+const fbListeners = [];
+const listen = (target, event, cb) => { target.on(event, cb); fbListeners.push([target, event, cb]); };
 
 // 1. Initialize Express
 const app = express();
@@ -42,11 +57,11 @@ const initCache = () => {
   const db = getDatabase();
   console.log('Starting in-memory cache sync for clients and memories...');
   
-  db.ref('clients').on('value', (snap) => {
+  listen(db.ref('clients'), 'value', (snap) => {
     cachedClients = snap.val() || {};
   });
   
-  db.ref('memories').on('value', (snap) => {
+  listen(db.ref('memories'), 'value', (snap) => {
     cachedMemories = snap.val() || {};
   });
 };
@@ -61,8 +76,19 @@ const redisOptions = {
 };
 
 // Create the Job Queue
-const taskQueue = new Queue('task-categorization-queue', { connection: redisOptions });
+// BullMQ is at-least-once and kdu-automation runs active-active (2 replicas, no leader lock):
+// every side effect must be idempotent. Completed/failed jobs are kept for 30 days so the
+// deterministic jobId (= taskId) keeps deduplicating re-enqueues after restarts.
+const THIRTY_DAYS_S = 30 * 24 * 3600;
+const taskQueue = new Queue('task-categorization-queue', {
+  connection: redisOptions,
+  defaultJobOptions: {
+    removeOnComplete: { age: THIRTY_DAYS_S },
+    removeOnFail: { age: THIRTY_DAYS_S },
+  },
+});
 const feedbackQueue = new Queue('feedback-queue', { connection: redisOptions });
+[taskQueue, feedbackQueue].forEach((q) => q.on('error', (e) => console.error(`[queue ${q.name}] error:`, e.message || e.code)));
 
 // Create the Worker Logic
 const processJob = async (job) => {
@@ -149,8 +175,8 @@ const processJob = async (job) => {
     }
 
     if (!clientId || clientId === 'null' || clientId === '') {
-      const newClientRef = db.ref('clients').push();
-      clientId = newClientRef.key;
+      // Deterministic key: a retry / stalled-job re-run of the same task cannot create a duplicate.
+      clientId = autoClientKey(taskId);
       if (!clientName) clientName = 'Bilinmeyen Müşteri';
       
       const newClientData = { name: clientName, createdAt: Date.now() };
@@ -164,7 +190,15 @@ const processJob = async (job) => {
         }
       }
       
-      await newClientRef.set(newClientData);
+      const created = await db.ref(`clients/${clientId}`).transaction(
+        (cur) => createClientIfAbsent(cur, newClientData), undefined, false
+      );
+      if (!created.committed) {
+        // Already created by an earlier attempt: reuse it instead of overwriting.
+        const existing = created.snapshot.val();
+        if (existing && existing.name) clientName = existing.name;
+        console.log(`Client ${clientId} already exists (re-run), reusing.`);
+      }
     }
 
     if (userFeedback) {
@@ -216,6 +250,7 @@ const feedbackWorker = new Worker('feedback-queue', processJob, {
 });
 
 [worker, feedbackWorker].forEach(w => {
+  w.on('error', (err) => console.error(`[worker ${w.name}] error:`, err.message || err.code));
   w.on('completed', (job) => {
     console.log(`Job ${job.id} completed successfully`);
   });
@@ -243,10 +278,16 @@ const setupFirebaseListener = () => {
 
   console.log('Starting Firebase RTDB listener for new tasks...');
 
+  // Task deleted -> drop its notify_state (idempotent; both pods may run it).
+  listen(tasksRef, 'child_removed', (snapshot) => {
+    db.ref(`notify_state/${snapshot.key}`).remove()
+      .catch((e) => console.error(`[notify_state] cleanup failed for ${snapshot.key}: ${e.message}`));
+  });
+
   // Example: Listening for newly added tasks
   // To avoid fetching all historical data at once initially, we can filter by time
   // OR just process them but rely on BullMQ to queue them safely.
-  tasksRef.on('child_added', async (snapshot) => {
+  listen(tasksRef, 'child_added', async (snapshot) => {
     const task = snapshot.val();
     const taskId = snapshot.key;
 
@@ -260,7 +301,7 @@ const setupFirebaseListener = () => {
         title: task.title,
         body: task.body
       }, {
-        jobId: taskId, // This is crucial: it prevents the same task from being queued multiple times
+        jobId: taskId, // deterministic: prevents the same task from being queued multiple times
         attempts: 3,
         backoff: { type: 'exponential', delay: 1000 }
       });
@@ -270,61 +311,83 @@ const setupFirebaseListener = () => {
 
 setupFirebaseListener();
 
-// 5b. Admin Requests Listener (For mobile app syncing)
+// 5b. Admin Requests Listener (mobile app syncing). Validation: lib/adminRequest.js; the request is
+// claimed with a transaction (pending -> processing:{POD}) before anything is applied.
 const setupAdminRequestsListener = () => {
   if (!getApps().length) return;
   const db = getDatabase();
-  const requestsRef = db.ref("admin_requests");
+  const handler = createAdminRequestHandler({ db, auth: getAuth(), pod: POD_NAME });
 
-  console.log('Starting Firebase RTDB listener for admin_requests...');
-
-  // 'pending' olan yeni istekleri dinle
-  requestsRef.orderByChild("status").equalTo("pending").on("child_added", async (snapshot) => {
-    const reqId = snapshot.key;
-    const data = snapshot.val(); // İçinde action, table, recordKey, newData var
-
-    if (!data || !data.action || !data.table || !data.recordKey) {
-      console.log(`Geçersiz admin_request silindi: ${reqId}`);
-      if (reqId) await requestsRef.child(reqId).remove();
-      return;
-    }
-    
-    const targetRef = db.ref(`${data.table}/${data.recordKey}`);
-    
-    try {
-      if (data.action === "UPDATE_RECORD") {
-        // Veritabanındaki asıl tabloyu güncelle
-        const updatedData = data.newData || {};
-        
-        // UID alanının kesinlikle değiştirilmesini engelle (güvenlik)
-        Object.keys(updatedData).forEach(key => {
-          if (key.toLowerCase() === 'uid') {
-            delete updatedData[key];
-          }
-        });
-
-        if (Object.keys(updatedData).length > 0) {
-          await targetRef.update(updatedData);
-          console.log(`Güncellendi: ${data.table}/${data.recordKey}`);
-        } else {
-          console.log(`Güncellenecek veri yok (sadece UID gönderilmiş olabilir): ${data.table}/${data.recordKey}`);
-        }
-      } 
-      else if (data.action === "DELETE_RECORD") {
-        // Veritabanındaki asıl tablodan sil
-        await targetRef.remove();
-        console.log(`Silindi: ${data.table}/${data.recordKey}`);
-      }
-      
-      // İşlem bitince isteği kuyruktan (admin_requests'ten) sil
-      await requestsRef.child(reqId).remove();
-    } catch (error) {
-      console.error(`Admin request işlenirken hata oluştu (${reqId}):`, error);
-    }
+  console.log(`Starting Firebase RTDB listener for admin_requests (pod=${POD_NAME})...`);
+  listen(db.ref('admin_requests').orderByChild('status').equalTo('pending'), 'child_added', (snapshot) => {
+    handler.handle(snapshot).catch((e) => console.error('[admin_requests] unexpected error', e));
   });
 };
 
 setupAdminRequestsListener();
+
+// 5c. Notifier, maintenance jobs, heartbeat (need Firebase; skipped when it is not initialised)
+const allWorkers = [worker, feedbackWorker]; // the health check reads this array lazily
+const firebaseUp = getApps().length > 0;
+const health = createHealth({ db: firebaseUp ? getDatabase() : null, queues: [taskQueue], workers: allWorkers });
+let notifier = null;
+let schedulerTimer = null;
+let maintenanceQueue = null;
+const setupBackground = () => {
+  if (!firebaseUp) return;
+  const db = getDatabase();
+
+  notifier = createNotifier({ db, connection: redisOptions });
+  allWorkers.push(notifier.worker);
+  notifier.start();
+
+  // Periodic work: BullMQ repeatable jobs with FIXED ids (upsert is idempotent across pods).
+  maintenanceQueue = new Queue('maintenance-queue', {
+    connection: redisOptions,
+    defaultJobOptions: { removeOnComplete: { age: 24 * 3600, count: 200 }, removeOnFail: { age: 7 * 24 * 3600 } },
+  });
+  maintenanceQueue.on('error', (e) => console.error('[maintenance-queue] error:', e.message));
+  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded });
+  const maintenanceWorker = new Worker('maintenance-queue', async (job) => {
+    const fn = maintenance.jobs[job.name];
+    if (!fn) throw new Error(`unknown maintenance job ${job.name}`);
+    return fn();
+  }, { connection: redisOptions, concurrency: 1 });
+  maintenanceWorker.on('error', (e) => console.error('[maintenance-worker] error:', e.message));
+  maintenanceWorker.on('failed', (job, e) => console.error(`[maintenance] ${job && job.name} failed:`, e.message));
+  allWorkers.push(maintenanceWorker);
+
+  // Idempotent upsert (same fixed ids). Re-run every 5 min so the schedulers come back if Redis lost its data.
+  const upsertSchedulers = () => {
+    const defs = [
+      ['fallback-key-sync', { every: 10 * 60 * 1000 }],
+      ['sweep-stuck-requests', { every: 5 * 60 * 1000 }],
+      ['reoffer-stranded-events', { every: 5 * 60 * 1000 }],
+      ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
+    ];
+    for (const [id, repeat] of defs) {
+      maintenanceQueue.upsertJobScheduler(id, repeat, { name: id })
+        .catch((e) => console.error(`[maintenance] scheduler ${id}:`, e.message));
+    }
+  };
+  upsertSchedulers();
+  schedulerTimer = setInterval(upsertSchedulers, 5 * 60 * 1000);
+  schedulerTimer.unref();
+  // Also once at start (idempotent: writes only when the key differs).
+  maintenance.keySyncJob().catch((e) => console.error('[maintenance] startup key sync:', e.message));
+
+  health.startHeartbeat(30000);
+};
+setupBackground();
+
+// Readiness probe: cheap, no Firebase reads. Redis ping + Firebase .info/connected.
+app.get('/healthz', async (req, res) => {
+  if (shutdown.isShuttingDown()) return res.status(503).json({ ok: false, reason: 'shutting down' });
+  const redis = await health.redisOk();
+  const firebase = health.isFirebaseConnected();
+  const ok = redis && firebase;
+  res.status(ok ? 200 : 503).json({ ok, redis, firebase });
+});
 
 // 6. Web Dashboard Route
 app.get('/dashboard', async (req, res) => {
@@ -497,8 +560,26 @@ app.post('/dashboard/client/alias/delete', async (req, res) => {
 });
 
 // Start the Express Server
-app.listen(port, () => {
-  console.log(`KDU Automation App running on port ${port}`);
+const server = app.listen(port, () => {
+  console.log(`KDU Automation App running on port ${port} (pod=${POD_NAME})`);
   console.log(`BullMQ Dashboard available at: http://localhost:${port}/admin/queues`);
   console.log(`Admin Dashboard available at: http://localhost:${port}/dashboard`);
 });
+
+// Graceful shutdown (SIGTERM from k8s, SIGINT locally). Order: stop timers, detach Firebase
+// listeners, stop accepting HTTP, drain + close workers, close queues, drop Firebase.
+shutdown.add('stop heartbeat/timers', async () => { if (schedulerTimer) clearInterval(schedulerTimer); health.stop(); });
+shutdown.add('detach firebase listeners', async () => {
+  if (notifier) notifier.detach();
+  for (const [target, event, cb] of fbListeners) target.off(event, cb);
+});
+shutdown.add('close http server', () => new Promise((resolve) => {
+  server.close(() => resolve());
+  if (server.closeIdleConnections) server.closeIdleConnections();
+}));
+shutdown.add('close workers', () => closeWorkers(allWorkers));
+shutdown.add('close queues', async () => {
+  await Promise.all([taskQueue, feedbackQueue, notifier && notifier.queue, maintenanceQueue].filter(Boolean).map((q) => q.close()));
+});
+shutdown.add('close firebase', async () => { if (getApps().length) await getApps()[0].delete(); });
+['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => { shutdown.run(sig); }));

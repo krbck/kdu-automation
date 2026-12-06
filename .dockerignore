@@ -4,3 +4,9 @@ serviceAccountKey.json
 .env*
 node_modules
 .git
+test
+rules/*
+!rules/allowlist.json
+database.rules.json
+firebase.json
+*-debug.log

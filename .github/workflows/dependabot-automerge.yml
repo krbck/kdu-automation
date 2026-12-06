@@ -2,6 +2,8 @@ name: Dependabot auto-merge
 
 # Merges Dependabot npm patch/minor PRs (incl. security updates) and then dispatches
 # deploy.yml, because a merge made with GITHUB_TOKEN does not fire the push trigger.
+# devDependency updates (alone or mixed into a PR) are never merged: fail-safe, any dependency
+# that is not direct:production / indirect, or an unreadable metadata JSON, blocks the merge.
 # npm majors are left open with a comment for manual review. GitHub Actions PRs are never
 # auto-merged: the merge step is skipped (the run stays green) and one comment is posted
 # when the PR is opened.
@@ -33,9 +35,24 @@ jobs:
         id: meta
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
 
+      # Grouped PRs: the single `dependency-type` output only describes one dependency, so check
+      # every entry of updated-dependencies-json. Empty/invalid JSON or any unknown/development
+      # type -> safe=false (no merge).
+      - name: Check dependency types
+        id: deptype
+        env:
+          DEPS_JSON: ${{ steps.meta.outputs.updated-dependencies-json }}
+        run: |
+          if echo "$DEPS_JSON" | jq -e 'type == "array" and length > 0 and all(.[]; .dependencyType == "direct:production" or .dependencyType == "indirect")' >/dev/null 2>&1; then
+            echo "safe=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "safe=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Merge npm patch/minor and trigger deploy
         if: >-
           steps.meta.outputs.package-ecosystem == 'npm_and_yarn' &&
+          steps.deptype.outputs.safe == 'true' &&
           (steps.meta.outputs.update-type == 'version-update:semver-patch' ||
            steps.meta.outputs.update-type == 'version-update:semver-minor')
         run: |
@@ -50,6 +67,17 @@ jobs:
           done
           echo "::error::could not merge $PR_URL"
           exit 1
+
+      - name: Comment on dev dependency update
+        if: >-
+          steps.meta.outputs.package-ecosystem == 'npm_and_yarn' &&
+          steps.deptype.outputs.safe != 'true' &&
+          steps.meta.outputs.update-type != 'version-update:semver-major' &&
+          github.event.action == 'opened'
+        env:
+          DEPS: ${{ steps.meta.outputs.dependency-names }}
+        run: |
+          gh pr comment "$PR_URL" --body "Dev dependency or unclassified update ($DEPS): not auto-merged. Review and merge manually; a merge by you triggers deploy.yml via push."
 
       - name: Comment on major update
         if: >-

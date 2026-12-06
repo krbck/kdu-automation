@@ -1,0 +1,198 @@
+#!/usr/bin/env node
+// Generates database.rules.json (RTDB rules v1, transitional) from the definition below.
+// RTDB rules have no functions/variables, so the long kdu() predicate would otherwise be
+// pasted into every node by hand. Edit THIS file (and rules/allowlist.json), run
+// `npm run rules:build`, commit all of them.
+//
+// v1 is transitional: access = verified email AND (custom claim kdu === true OR legacy
+// email allowlist). Once every user carries the claim, empty allowlist.json (v2).
+// There is deliberately NO root-level .read/.write: RTDB grants cascade and cannot be
+// revoked on a child, so every node gets its own grant and server-only nodes stay denied.
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Copy of the allowlist in the previous (root-level) rules, one email per entry.
+const ALLOWLIST = require('./allowlist.json');
+
+const emailMatch = ALLOWLIST.map((e) => `auth.token.email === '${e}'`).join(' || ');
+const KDU =
+  'auth != null && auth.token.email_verified === true && ' +
+  `(auth.token.kdu === true${emailMatch ? ' || ' + emailMatch : ''})`;
+const IS_ADMIN = "auth != null && root.child('admins/' + auth.uid).val() === true";
+const HEARTBEAT = "root.child('system/notifier/heartbeat')";
+
+// Business nodes used by the mobile app and/or kdu-automation: kdu() may read and write.
+const businessNodes = ['clients', 'products', 'inventory', 'inventory_config', 'orders', 'memories'];
+
+const rules = {
+  // no ".read" / ".write" at root
+  tasks: {
+    '.read': KDU,
+    '.write': KDU,
+    '.indexOn': ['processed', 'status'],
+  },
+};
+for (const node of businessNodes) rules[node] = { '.read': KDU, '.write': KDU };
+
+// users: kdu() reads the whole node (the app lists all users); only the owner writes their own
+// record. Admin edits of other users go through admin_requests (server executes them).
+// isAuthorized is frozen for clients: validate runs for parent writes too (set/update of
+// users/{uid} or users, multi-path), so changing or adding it is rejected; deleting it is
+// allowed (it can only lower the user's own rights). Note a `set(users/{uid}, {email, uid})`
+// therefore wipes isAuthorized/appVersion, which is accepted.
+rules.users = {
+  '.read': KDU,
+  $uid: {
+    '.write': `(${KDU}) && auth.uid === $uid`,
+    isAuthorized: { '.validate': 'newData.val() === data.val() || !newData.exists()' },
+  },
+};
+
+// Server-managed authorization flag (written by Admin SDK / console only).
+rules.user_access = {
+  '.read': KDU,
+  $uid: {
+    '.write': false,
+    '.validate': "newData.hasChildren(['isAuthorized'])",
+    isAuthorized: { '.validate': 'newData.isBoolean()' },
+    $other: { '.validate': false },
+  },
+};
+
+// App version reported by each client for its own uid.
+rules.app_versions = {
+  '.read': KDU,
+  $uid: {
+    '.write': `(${KDU}) && auth.uid === $uid`,
+    '.validate': "newData.hasChildren(['version', 'updatedAt'])",
+    version: { '.validate': 'newData.isString() && newData.val().length <= 32' },
+    updatedAt: { '.validate': 'newData.val() === now' },
+    $other: { '.validate': false },
+  },
+};
+
+// Written only by the server (Admin SDK bypasses rules) or the console.
+rules.admins = { '.read': KDU, '.write': false };
+
+// Clients may only create requests for themselves; the server validates and executes them.
+rules.admin_requests = {
+  '.indexOn': ['status'],
+  $reqId: {
+    '.write': `(${KDU}) && !data.exists() && newData.exists()`,
+    // Two shapes. Record actions: table + recordKey (no uid). User actions: uid only
+    // (no table/recordKey/newData). The server whitelists tables (lib/adminRequest.js).
+    '.validate':
+      "newData.hasChildren(['action', 'requestedBy', 'status', 'timestamp'])" +
+      " && newData.child('requestedBy').val() === auth.uid" +
+      " && newData.child('status').val() === 'pending'" +
+      " && (" +
+      "((newData.child('action').val() === 'UPDATE_RECORD' || newData.child('action').val() === 'DELETE_RECORD')" +
+      " && newData.hasChildren(['table', 'recordKey']) && !newData.hasChild('uid'))" +
+      " || ((newData.child('action').val() === 'APPROVE_USER' || newData.child('action').val() === 'REJECT_USER')" +
+      " && newData.hasChild('uid') && !newData.hasChild('table') && !newData.hasChild('recordKey') && !newData.hasChild('newData'))" +
+      ")",
+    action: { '.validate': "newData.isString() && (newData.val() === 'UPDATE_RECORD' || newData.val() === 'DELETE_RECORD' || newData.val() === 'APPROVE_USER' || newData.val() === 'REJECT_USER')" },
+    table: { '.validate': 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 64' },
+    recordKey: { '.validate': 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 128' },
+    uid: { '.validate': "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128 && newData.val().matches(/^[A-Za-z0-9_-]+$/)" },
+    newData: { '.validate': 'newData.hasChildren()' },
+    requestedBy: { '.validate': 'newData.isString() && newData.val() === auth.uid' },
+    status: { '.validate': "newData.val() === 'pending'" },
+    timestamp: { '.validate': 'newData.isNumber()' },
+    $other: { '.validate': false },
+  },
+};
+
+// Server-only state.
+rules.notify_state = { '.read': false, '.write': false };
+rules.system = {
+  '.read': false,
+  '.write': false,
+  notifier: { heartbeat: { '.read': KDU } },
+  notify_fallback: {
+    key: { '.read': `(${KDU}) && ${HEARTBEAT}.val() < now - 180000` },
+  },
+};
+
+// Client-side fallback notification log: create-only, attributable, server-timestamped.
+rules.notify_fallback_log = {
+  '.read': KDU,
+  $taskId: {
+    $eventId: {
+      '.write': `(${KDU}) && !data.exists() && newData.exists()`,
+      '.validate':
+        "newData.hasChildren(['sentAt', 'by'])" +
+        " && newData.child('sentAt').val() === now" +
+        " && newData.child('by').val() === auth.uid",
+      sentAt: { '.validate': 'newData.val() === now' },
+      by: { '.validate': 'newData.isString() && newData.val() === auth.uid' },
+      $other: { '.validate': false },
+    },
+  },
+};
+
+// Pending users (no claim yet) may register exactly once, for their own uid only.
+rules.signup_requests = {
+  '.read': IS_ADMIN,
+  $uid: {
+    '.write': 'auth != null && auth.uid === $uid && !data.exists() && newData.exists()',
+    '.validate': "newData.hasChildren(['email', 'displayName', 'createdAt'])",
+    email: { '.validate': 'newData.isString() && newData.val() === auth.token.email' },
+    displayName: { '.validate': 'newData.isString() && newData.val().length <= 64' },
+    createdAt: { '.validate': 'newData.val() === now' },
+    $other: { '.validate': false },
+  },
+};
+
+// Device trust and the claims refresh signal live OUTSIDE users/ on purpose: users/ is
+// client-writable and a parent grant cannot be revoked on a child.
+rules.devices = {
+  $uid: {
+    '.read': 'auth != null && auth.uid === $uid',
+    '.write': false,
+  },
+};
+rules.claims_sync = {
+  $uid: {
+    '.read': 'auth != null && auth.uid === $uid',
+    '.write': false,
+  },
+};
+
+// Owner creates the request once, may later submit an `attempt` code; `status` is server-only.
+const OWNER = 'auth != null && auth.uid === $uid';
+rules.device_requests = {
+  $uid: {
+    '.read': OWNER,
+    $deviceId: {
+      '.write': `${OWNER} && !data.exists() && newData.exists()`,
+      '.validate': "$deviceId.length <= 128 && newData.hasChildren(['createdAt', 'label', 'ua'])",
+      createdAt: { '.validate': 'newData.val() === now' },
+      label: { '.validate': 'newData.isString() && newData.val().length <= 64' },
+      ua: { '.validate': 'newData.isString() && newData.val().length <= 256' },
+      attempt: {
+        '.write': `${OWNER} && data.parent().exists()`,
+        '.validate': 'newData.isString() && newData.val().matches(/^[0-9]{6}$/)',
+      },
+      status: { '.validate': false },
+      $other: { '.validate': false },
+    },
+  },
+};
+
+const out = JSON.stringify({ rules }, null, 2) + '\n';
+if (require.main === module) {
+  const file = path.join(__dirname, '..', 'database.rules.json');
+  if (process.argv.includes('--check')) {
+    const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
+    if (current !== out) {
+      console.error('database.rules.json is out of date: run `npm run rules:build`');
+      process.exit(1);
+    }
+    console.log('database.rules.json is up to date');
+  } else {
+    fs.writeFileSync(file, out);
+    console.log('wrote', file);
+  }
+}
+module.exports = { out };
