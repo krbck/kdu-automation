@@ -340,6 +340,7 @@ test('device_requests: owner creates only {createdAt,label,ua}; cannot set statu
   await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, status: 'approved' }));
   await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, status: 'pending' }));
   await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, extra: 1 }));
+  await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, retryAt: 1900000000000 })); // server-only
   await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, createdAt: 1 }));
   await assertFails(write(db, 'device_requests/u1/dev1', { label: 'x', ua: 'y' }));
   await assertFails(write(db, 'device_requests/u1/dev1', { ...ok, label: 'x'.repeat(65) }));

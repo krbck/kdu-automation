@@ -15,11 +15,19 @@ const path = require('node:path');
 // Copy of the allowlist in the previous (root-level) rules, one email per entry.
 const ALLOWLIST = require('./allowlist.json');
 
+// ANONYMOUS USERS EXIST (the passwordless web login signs in anonymously first), so a bare
+// `auth != null` must NEVER grant anything: every rule that needs a signed-in user also requires a
+// non-anonymous sign-in provider (password, custom, ...). Real ID tokens always carry
+// firebase.sign_in_provider; a token without it is denied (fail closed). The ONLY thing an anonymous
+// token may touch is its own login_requests/{anonUid} node (see below).
+const NOT_ANON = "auth.token.firebase.sign_in_provider !== 'anonymous'";
+const ANON = "auth != null && auth.uid === $anonUid && auth.token.firebase.sign_in_provider === 'anonymous'";
+
 const emailMatch = ALLOWLIST.map((e) => `auth.token.email === '${e}'`).join(' || ');
 const KDU =
-  'auth != null && auth.token.email_verified === true && ' +
+  `auth != null && ${NOT_ANON} && auth.token.email_verified === true && ` +
   `(auth.token.kdu === true${emailMatch ? ' || ' + emailMatch : ''})`;
-const IS_ADMIN = "auth != null && root.child('admins/' + auth.uid).val() === true";
+const IS_ADMIN = `auth != null && ${NOT_ANON} && root.child('admins/' + auth.uid).val() === true`;
 const HEARTBEAT = "root.child('system/notifier/heartbeat')";
 
 // Business nodes used by the mobile app and/or kdu-automation: kdu() may read and write.
@@ -136,7 +144,7 @@ rules.notify_fallback_log = {
 rules.signup_requests = {
   '.read': IS_ADMIN,
   $uid: {
-    '.write': 'auth != null && auth.uid === $uid && !data.exists() && newData.exists()',
+    '.write': `auth != null && ${NOT_ANON} && auth.uid === $uid && !data.exists() && newData.exists()`,
     '.validate': "newData.hasChildren(['email', 'displayName', 'createdAt'])",
     email: { '.validate': 'newData.isString() && newData.val() === auth.token.email' },
     displayName: { '.validate': 'newData.isString() && newData.val().length <= 64' },
@@ -149,19 +157,19 @@ rules.signup_requests = {
 // client-writable and a parent grant cannot be revoked on a child.
 rules.devices = {
   $uid: {
-    '.read': 'auth != null && auth.uid === $uid',
+    '.read': `auth != null && ${NOT_ANON} && auth.uid === $uid`,
     '.write': false,
   },
 };
 rules.claims_sync = {
   $uid: {
-    '.read': 'auth != null && auth.uid === $uid',
+    '.read': `auth != null && ${NOT_ANON} && auth.uid === $uid`,
     '.write': false,
   },
 };
 
 // Owner creates the request once, may later submit an `attempt` code; `status` is server-only.
-const OWNER = 'auth != null && auth.uid === $uid';
+const OWNER = `auth != null && ${NOT_ANON} && auth.uid === $uid`;
 rules.device_requests = {
   $uid: {
     '.read': OWNER,
@@ -176,15 +184,54 @@ rules.device_requests = {
         '.validate': 'newData.isString() && newData.val().matches(/^[0-9]{6}$/)',
       },
       status: { '.validate': false },
+      retryAt: { '.validate': false }, // server-only: end of the hourly code limit (rate_limited)
       $other: { '.validate': false },
     },
+  },
+};
+
+// (RTDB regexes have no \\s: the email pattern is a conservative lower-case whitelist; the server re-validates.)
+// Passwordless web login (lib/loginOtpService.js). The browser signs in ANONYMOUSLY, writes
+// login_requests/{anonUid} = {email, deviceId, label, ua, createdAt}; the server answers with
+// status/attemptsLeft/message/statusAt, the client submits `attempt`, and on success the server writes
+// {status:'verified', token:<custom token>, statusAt} in ONE update. The client reads the token, DELETES
+// the node (still anonymous) and calls signInWithCustomToken. Only the owning anonymous uid can read
+// the node (the token lives in it). Clients may only CREATE or DELETE the node (never update it) and can
+// never write status/token/attemptsLeft/message/statusAt (everything not listed is rejected by $other).
+rules.login_requests = {
+  $anonUid: {
+    '.read': ANON,
+    '.write': `${ANON} && ((!data.exists() && newData.exists()) || (data.exists() && !newData.exists()))`,
+    '.validate': "newData.hasChildren(['email', 'deviceId', 'label', 'ua', 'createdAt'])",
+    email: {
+      '.validate':
+        'newData.isString() && newData.val().length >= 3 && newData.val().length <= 254' +
+        ' && newData.val() === newData.val().toLowerCase()' +
+        " && newData.val().matches(/^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$/)",
+    },
+    deviceId: { '.validate': 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 128 && newData.val().matches(/^[A-Za-z0-9_-]+$/)' },
+    label: { '.validate': 'newData.isString() && newData.val().length <= 64' },
+    ua: { '.validate': 'newData.isString() && newData.val().length <= 256' },
+    createdAt: { '.validate': 'newData.val() === now' },
+    // The code can only be submitted while the server says 'sent'.
+    attempt: {
+      '.write': `${ANON} && data.parent().child('status').val() === 'sent'`,
+      '.validate': 'newData.isString() && newData.val().matches(/^[0-9]{6}$/)',
+    },
+    status: { '.validate': false },
+    token: { '.validate': false },
+    attemptsLeft: { '.validate': false },
+    message: { '.validate': false },
+    statusAt: { '.validate': false },
+    retryAt: { '.validate': false }, // server-only: end of a rate limit / lock (the client keeps no lock state)
+    $other: { '.validate': false },
   },
 };
 
 const out = JSON.stringify({ rules }, null, 2) + '\n';
 
 // ---- Cloud Storage rules (storage.rules) ---------------------------------------------------
-// Same access model as RTDB: verified email AND (claim kdu === true OR transitional allowlist).
+// Same access model as RTDB: non-anonymous sign-in AND verified email AND (claim kdu === true OR transitional allowlist).
 // Path inventory (clients only; the server/Admin SDK never touches Storage and bypasses rules):
 //   tasks/{id}     mobile (Home) + web: upload photo, read via download URL; never deleted
 //   orders/{id}    mobile (Orders): upload, read; never deleted
@@ -203,9 +250,10 @@ const storageOut = `rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // Same predicate as the RTDB rules: verified email AND (kdu claim OR legacy allowlist).
+    // Same predicate as the RTDB rules: non-anonymous AND verified email AND (kdu claim OR legacy allowlist).
     function kdu() {
       return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && request.auth.token.email_verified == true
         && (request.auth.token.kdu == true${storageEmails ? `
           || request.auth.token.email in [${storageEmails}]` : ''});

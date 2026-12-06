@@ -10,8 +10,9 @@
     "test:rules": "node rules/build.js && firebase emulators:exec --only database,storage --project demo-kdu-rules \"node --test test/rules/*.test.js\"",
     "migrate:user-access": "node scripts/migrate-user-access.js",
     "seed:notify-state": "node scripts/seed-notify-state.js",
-    "test:otp-integration": "firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node --test --test-concurrency=1 test/integration/otp.integration.js\"",
-    "test:otp-gmail": "firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node test/integration/otp-gmail.e2e.js\""
+    "test:otp-integration": "node rules/build.js && cp database.rules.json test/integration/database.rules.json && firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node --test --test-concurrency=1 test/integration/otp.integration.js\"",
+    "test:login-integration": "node rules/build.js && cp database.rules.json test/integration/database.rules.json && firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node --test --test-concurrency=1 test/integration/login.integration.js\"",
+    "test:otp-gmail": "node rules/build.js && cp database.rules.json test/integration/database.rules.json && firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node test/integration/otp-gmail.e2e.js\""
   },
   "keywords": [],
   "author": "",

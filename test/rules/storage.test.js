@@ -49,7 +49,22 @@ test('storage.rules is up to date with rules/build.js and carries the whole allo
   for (const e of ALLOWLIST) assert.ok(storageOut.includes(`'${e}'`), e);
 });
 
+// Anonymous sign-ins exist (passwordless web login): an anonymous token must get nothing, even one that
+// (hypothetically) carries kdu / verified-email / allowlisted-email claims.
+const anonymousTokens = () => [
+  { firebase: { sign_in_provider: 'anonymous' } },
+  { firebase: { sign_in_provider: 'anonymous' }, email_verified: true, kdu: true, email: 'a@example.test' },
+  { firebase: { sign_in_provider: 'anonymous' }, email_verified: true, email: ALLOWLIST[0] },
+].map((c) => env.authenticatedContext('anonA', c).storage());
+
 for (const p of [...CLIENT_PATHS, 'users/someone.png']) {
+  test(`${p}: anonymous token cannot read or write`, async () => {
+    await seed(p);
+    for (const st of anonymousTokens()) {
+      await assertFails(get(st, p));
+      if (p !== 'users/someone.png') await assertFails(put(st, `${p}_new`));
+    }
+  });
   test(`${p}: unauthenticated cannot read`, async () => {
     await seed(p);
     await assertFails(get(anon(), p));

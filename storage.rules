@@ -3,9 +3,10 @@ rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
 
-    // Same predicate as the RTDB rules: verified email AND (kdu claim OR legacy allowlist).
+    // Same predicate as the RTDB rules: non-anonymous AND verified email AND (kdu claim OR legacy allowlist).
     function kdu() {
       return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
         && request.auth.token.email_verified == true
         && (request.auth.token.kdu == true
           || request.auth.token.email in ['burakkarabacak2002@gmail.com', 'byrmkrbck1991@gmail.com', 'cinarmurat37@gmail.com', 'erkankarabacak61@gmail.com', 'kmly72@gmail.com', 'onursalkarabacak@gmail.com', 'seyithan.mehmet1907@gmail.com']);

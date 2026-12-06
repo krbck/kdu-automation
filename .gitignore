@@ -5,3 +5,4 @@ serviceAccountKey.json
 
 *-debug.log
 .firebase/
+test/integration/database.rules.json

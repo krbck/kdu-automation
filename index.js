@@ -20,6 +20,8 @@ const { podName } = require('./lib/claimTx');
 const IORedis = require('ioredis');
 const { createOtpService } = require('./lib/otpService');
 const { createOtpStore } = require('./lib/otpStore');
+const { createLoginOtpService } = require('./lib/loginOtpService');
+const { createLoginOtpStore } = require('./lib/loginOtpStore');
 const { createMailer } = require('./lib/otpMail');
 const { resolveHmacKey } = require('./lib/otp');
 const allowlist = require('./rules/allowlist.json');
@@ -340,6 +342,7 @@ const firebaseUp = getApps().length > 0;
 const health = createHealth({ db: firebaseUp ? getDatabase() : null, queues: [taskQueue], workers: allWorkers });
 let notifier = null;
 let otp = null;
+let loginOtp = null;
 let otpRedis = null;
 let schedulerTimer = null;
 let maintenanceQueue = null;
@@ -361,13 +364,22 @@ const setupBackground = () => {
   allWorkers.push(otp.worker);
   otp.start();
 
+  // Passwordless web login (login_requests/{anonUid}); same Redis connection, own queue/worker. See lib/loginOtpService.js.
+  const hmac = resolveHmacKey(process.env, serviceAccountPrivateKey);
+  loginOtp = createLoginOtpService({
+    db, auth: getAuth(), store: createLoginOtpStore(otpRedis), mailer: createMailer(), connection: redisOptions,
+    hmacKey: hmac, allowlist, pod: POD_NAME,
+  });
+  allWorkers.push(loginOtp.worker);
+  loginOtp.start();
+
   // Periodic work: BullMQ repeatable jobs with FIXED ids (upsert is idempotent across pods).
   maintenanceQueue = new Queue('maintenance-queue', {
     connection: redisOptions,
     defaultJobOptions: { removeOnComplete: { age: 24 * 3600, count: 200 }, removeOnFail: { age: 7 * 24 * 3600 } },
   });
   maintenanceQueue.on('error', (e) => console.error('[maintenance-queue] error:', e.message));
-  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded, otpReconcile: otp.reconcile });
+  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded, otpReconcile: otp.reconcile, loginReconcile: loginOtp.reconcile, loginSweep: loginOtp.sweepAnonymousUsers });
   const maintenanceWorker = new Worker('maintenance-queue', async (job) => {
     const fn = maintenance.jobs[job.name];
     if (!fn) throw new Error(`unknown maintenance job ${job.name}`);
@@ -384,6 +396,8 @@ const setupBackground = () => {
       ['sweep-stuck-requests', { every: 5 * 60 * 1000 }],
       ['reoffer-stranded-events', { every: 5 * 60 * 1000 }],
       ['otp-reconcile', { every: 5 * 60 * 1000 }],
+      ['login-otp-reconcile', { every: 5 * 60 * 1000 }],
+      ['sweep-anonymous-users', { every: 15 * 60 * 1000 }],
       ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
     ];
     for (const [id, repeat] of defs) {
@@ -593,6 +607,7 @@ shutdown.add('stop heartbeat/timers', async () => { if (schedulerTimer) clearInt
 shutdown.add('detach firebase listeners', async () => {
   if (notifier) notifier.detach();
   if (otp) otp.detach();
+  if (loginOtp) loginOtp.detach();
   for (const [target, event, cb] of fbListeners) target.off(event, cb);
 });
 shutdown.add('close http server', () => new Promise((resolve) => {
@@ -601,7 +616,7 @@ shutdown.add('close http server', () => new Promise((resolve) => {
 }));
 shutdown.add('close workers', () => closeWorkers(allWorkers));
 shutdown.add('close queues', async () => {
-  await Promise.all([taskQueue, feedbackQueue, notifier && notifier.queue, otp && otp.queue, maintenanceQueue].filter(Boolean).map((q) => q.close()));
+  await Promise.all([taskQueue, feedbackQueue, notifier && notifier.queue, otp && otp.queue, loginOtp && loginOtp.queue, maintenanceQueue].filter(Boolean).map((q) => q.close()));
 });
 shutdown.add('close otp redis', async () => { if (otpRedis) await otpRedis.quit().catch(() => otpRedis.disconnect()); });
 shutdown.add('close firebase', async () => { if (getApps().length) await getApps()[0].delete(); });

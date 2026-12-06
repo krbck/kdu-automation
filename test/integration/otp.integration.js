@@ -247,6 +247,8 @@ test('7. rate limit: 3 codes per hour, the 4th request is rate_limited and sends
   await createReq(uid, 'd4');
   const n = await waitStatus(uid, 'd4', 'rate_limited');
   assert.match(n.message, /saat/);
+  assert.equal(typeof n.retryAt, 'number', 'server-written retryAt');
+  assert.ok(Math.abs(n.retryAt - (Date.now() + 3600 * 1000)) < 20000, `retryAt ~ now + 1 h (${n.retryAt - Date.now()} ms)`);
   await H.sleep(1000);
   assert.equal(mailsFor(email, OTP_SUBJ).length, 3, 'no 4th mail');
   assert.equal(await redis.get(`otp:rate:${uid}`), '4');
