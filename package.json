@@ -28,7 +28,7 @@
     "nodemailer": "^10.6.3"
   },
   "devDependencies": {
-    "@firebase/rules-unit-testing": "^5.0.2",
+    "@firebase/rules-unit-testing": "^6.0.0",
     "firebase": "^12.19.0",
     "firebase-tools": "^15.38.1",
     "smtp-server": "^3.21.9"
