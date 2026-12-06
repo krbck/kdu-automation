@@ -8,5 +8,6 @@ test
 rules/*
 !rules/allowlist.json
 database.rules.json
+storage.rules
 firebase.json
 *-debug.log

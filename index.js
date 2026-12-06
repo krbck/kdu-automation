@@ -17,6 +17,12 @@ const { closeWorkers } = require('./lib/shutdown');
 const { createHealth } = require('./lib/heartbeat');
 const { createShutdown } = require('./lib/shutdown');
 const { podName } = require('./lib/claimTx');
+const IORedis = require('ioredis');
+const { createOtpService } = require('./lib/otpService');
+const { createOtpStore } = require('./lib/otpStore');
+const { createMailer } = require('./lib/otpMail');
+const { resolveHmacKey } = require('./lib/otp');
+const allowlist = require('./rules/allowlist.json');
 
 const POD_NAME = podName();
 const shutdown = createShutdown({});
@@ -32,6 +38,7 @@ app.use(express.urlencoded({ extended: true }));
 
 // 2. Initialize Firebase Admin
 // Make sure to download your service account JSON and set its path in .env
+let serviceAccountPrivateKey = ''; // only used to derive the OTP HMAC fallback key
 try {
   let serviceAccount;
   if (process.env.FIREBASE_SERVICE_ACCOUNT_JSON) {
@@ -39,6 +46,7 @@ try {
   } else {
     serviceAccount = require(process.env.FIREBASE_SERVICE_ACCOUNT_PATH || './serviceAccountKey.json');
   }
+  serviceAccountPrivateKey = serviceAccount.private_key || '';
   initializeApp({
     credential: cert(serviceAccount),
     databaseURL: process.env.FIREBASE_DATABASE_URL
@@ -331,6 +339,8 @@ const allWorkers = [worker, feedbackWorker]; // the health check reads this arra
 const firebaseUp = getApps().length > 0;
 const health = createHealth({ db: firebaseUp ? getDatabase() : null, queues: [taskQueue], workers: allWorkers });
 let notifier = null;
+let otp = null;
+let otpRedis = null;
 let schedulerTimer = null;
 let maintenanceQueue = null;
 const setupBackground = () => {
@@ -341,13 +351,23 @@ const setupBackground = () => {
   allWorkers.push(notifier.worker);
   notifier.start();
 
+  // Web device-registration OTP (device_requests/{uid}/{deviceId}); see lib/otpService.js.
+  otpRedis = new IORedis({ ...redisOptions, maxRetriesPerRequest: 2 });
+  otpRedis.on('error', (e) => console.error('[otp-redis] error:', e.message || e.code));
+  otp = createOtpService({
+    db, auth: getAuth(), store: createOtpStore(otpRedis), mailer: createMailer(), connection: redisOptions,
+    hmacKey: resolveHmacKey(process.env, serviceAccountPrivateKey), allowlist, pod: POD_NAME,
+  });
+  allWorkers.push(otp.worker);
+  otp.start();
+
   // Periodic work: BullMQ repeatable jobs with FIXED ids (upsert is idempotent across pods).
   maintenanceQueue = new Queue('maintenance-queue', {
     connection: redisOptions,
     defaultJobOptions: { removeOnComplete: { age: 24 * 3600, count: 200 }, removeOnFail: { age: 7 * 24 * 3600 } },
   });
   maintenanceQueue.on('error', (e) => console.error('[maintenance-queue] error:', e.message));
-  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded });
+  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded, otpReconcile: otp.reconcile });
   const maintenanceWorker = new Worker('maintenance-queue', async (job) => {
     const fn = maintenance.jobs[job.name];
     if (!fn) throw new Error(`unknown maintenance job ${job.name}`);
@@ -363,6 +383,7 @@ const setupBackground = () => {
       ['fallback-key-sync', { every: 10 * 60 * 1000 }],
       ['sweep-stuck-requests', { every: 5 * 60 * 1000 }],
       ['reoffer-stranded-events', { every: 5 * 60 * 1000 }],
+      ['otp-reconcile', { every: 5 * 60 * 1000 }],
       ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
     ];
     for (const [id, repeat] of defs) {
@@ -571,6 +592,7 @@ const server = app.listen(port, () => {
 shutdown.add('stop heartbeat/timers', async () => { if (schedulerTimer) clearInterval(schedulerTimer); health.stop(); });
 shutdown.add('detach firebase listeners', async () => {
   if (notifier) notifier.detach();
+  if (otp) otp.detach();
   for (const [target, event, cb] of fbListeners) target.off(event, cb);
 });
 shutdown.add('close http server', () => new Promise((resolve) => {
@@ -579,7 +601,8 @@ shutdown.add('close http server', () => new Promise((resolve) => {
 }));
 shutdown.add('close workers', () => closeWorkers(allWorkers));
 shutdown.add('close queues', async () => {
-  await Promise.all([taskQueue, feedbackQueue, notifier && notifier.queue, maintenanceQueue].filter(Boolean).map((q) => q.close()));
+  await Promise.all([taskQueue, feedbackQueue, notifier && notifier.queue, otp && otp.queue, maintenanceQueue].filter(Boolean).map((q) => q.close()));
 });
+shutdown.add('close otp redis', async () => { if (otpRedis) await otpRedis.quit().catch(() => otpRedis.disconnect()); });
 shutdown.add('close firebase', async () => { if (getApps().length) await getApps()[0].delete(); });
 ['SIGTERM', 'SIGINT'].forEach((sig) => process.on(sig, () => { shutdown.run(sig); }));

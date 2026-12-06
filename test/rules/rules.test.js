@@ -369,6 +369,44 @@ test('device_requests: attempt still works after the server wrote status; status
   await assertFails(write(db, 'device_requests/u1/dev1', { createdAt: TS, label: 'l', ua: 'u', status: 'approved' }));
 });
 
+test('OTP contract: node carrying every server-written field still accepts the client attempt; server fields are untouchable', async () => {
+  const full = {
+    createdAt: 1, label: 'Chrome on Windows', ua: 'ua', status: 'sent', statusAt: 2, attemptsLeft: 4,
+    message: 'Kod hatalı. Kalan deneme hakkı: 4.', claimedBy: 'pod-a', claimedAt: 1,
+    attemptClaim: { by: 'pod-a', at: 3, value: '111111' },
+  };
+  await seed({ device_requests: { u1: { dev1: full } } });
+  const db = pending('u1');
+  await assertSucceeds(read(db, 'device_requests/u1/dev1'));
+  await assertSucceeds(write(db, 'device_requests/u1/dev1/attempt', '123456'));
+  await assertSucceeds(write(db, 'device_requests/u1/dev1/attempt', null)); // client may clear its own attempt
+  await assertSucceeds(write(db, 'device_requests/u1/dev1/attempt', '654321'));
+  for (const f of ['statusAt', 'attemptsLeft', 'message', 'claimedBy', 'claimedAt', 'attemptClaim', 'status']) {
+    await assertFails(write(db, `device_requests/u1/dev1/${f}`, f === 'attemptsLeft' ? 5 : 'x'));
+  }
+  await assertFails(write(db, 'device_requests/u1/dev1', null)); // cannot delete the request
+  await assertFails(write(db, 'device_requests/u1/dev1', { createdAt: TS, label: 'l', ua: 'u' })); // cannot overwrite
+  await assertFails(db.ref().update({ 'device_requests/u1/dev1/attempt': '111111', 'device_requests/u1/dev1/attemptsLeft': 99 }));
+});
+
+test('OTP contract: every terminal status written by the server leaves attempt writable until the server deletes the node', async () => {
+  for (const st of ['verified', 'locked', 'expired', 'rate_limited', 'error']) {
+    await seed({ device_requests: { u1: { [`d_${st}`]: { createdAt: 1, label: 'l', ua: 'u', status: st, statusAt: 2, message: 'm' } } } });
+    await assertSucceeds(write(pending('u1'), `device_requests/u1/d_${st}/attempt`, '123456'));
+  }
+});
+
+test('OTP contract: after the server deletes the node the client can create a fresh request; device trust is read-only', async () => {
+  await seed({ device_requests: { u1: { dev1: { createdAt: 1, label: 'l', ua: 'u', status: 'verified' } } } });
+  await env.withSecurityRulesDisabled((ctx) => ctx.database().ref('device_requests/u1/dev1').remove()); // = server (Admin SDK) delete
+  const db = pending('u1');
+  await assertSucceeds(write(db, 'device_requests/u1/dev1', { createdAt: TS, label: 'Chrome on Windows', ua: 'ua' }));
+  await seed({ devices: { u1: { dev1: { trusted: true, label: 'l', ua: 'u', verifiedAt: 5 } } } });
+  await assertSucceeds(read(db, 'devices/u1/dev1'));
+  await assertFails(write(db, 'devices/u1/dev1', null)); // only console/admin revokes
+  await assertFails(write(db, 'devices/u1/dev1/trusted', false));
+});
+
 test('device_requests: cannot write or read another uid, unauthenticated denied', async () => {
   await seed({ device_requests: { u2: { dev1: { createdAt: 1, label: 'l', ua: 'u' } } } });
   const ok = { createdAt: TS, label: 'l', ua: 'u' };

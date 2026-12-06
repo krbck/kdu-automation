@@ -7,9 +7,11 @@
     "test": "node --test \"test/unit/*.test.js\"",
     "migrate:claims": "node scripts/migrate-claims.js",
     "rules:build": "node rules/build.js",
-    "test:rules": "node rules/build.js && firebase emulators:exec --only database --project demo-kdu-rules \"node --test test/rules/*.test.js\"",
+    "test:rules": "node rules/build.js && firebase emulators:exec --only database,storage --project demo-kdu-rules \"node --test test/rules/*.test.js\"",
     "migrate:user-access": "node scripts/migrate-user-access.js",
-    "seed:notify-state": "node scripts/seed-notify-state.js"
+    "seed:notify-state": "node scripts/seed-notify-state.js",
+    "test:otp-integration": "firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node --test --test-concurrency=1 test/integration/otp.integration.js\"",
+    "test:otp-gmail": "firebase emulators:exec --config test/integration/firebase.json --only database,auth --project demo-kdu-otp \"node test/integration/otp-gmail.e2e.js\""
   },
   "keywords": [],
   "author": "",
@@ -22,11 +24,13 @@
     "ejs": "^6.0.1",
     "express": "^5.2.1",
     "firebase-admin": "^14.5.1",
-    "ioredis": "^6.1.0"
+    "ioredis": "^6.1.0",
+    "nodemailer": "^10.6.3"
   },
   "devDependencies": {
     "@firebase/rules-unit-testing": "^5.0.2",
     "firebase": "^12.19.0",
-    "firebase-tools": "^15.38.1"
+    "firebase-tools": "^15.38.1",
+    "smtp-server": "^3.21.9"
   }
 }

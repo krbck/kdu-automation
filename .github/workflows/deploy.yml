@@ -46,7 +46,7 @@ jobs:
 
       - name: Test
         run: |
-          # Unit tests + RTDB rules tests (database emulator). Image is built only if both pass.
+          # Unit tests + RTDB and Storage rules tests (database + storage emulators). Image is built only if both pass.
           npm ci
           npm test
           npm run test:rules
