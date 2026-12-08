@@ -15,6 +15,7 @@ const { createNotifier } = require('./lib/notifier');
 const { createMaintenance } = require('./lib/maintenance');
 const { closeWorkers } = require('./lib/shutdown');
 const { createHealth } = require('./lib/heartbeat');
+const { createKumaPush } = require('./lib/kumaPush');
 const { createShutdown } = require('./lib/shutdown');
 const { podName } = require('./lib/claimTx');
 const IORedis = require('ioredis');
@@ -339,7 +340,7 @@ setupAdminRequestsListener();
 // 5c. Notifier, maintenance jobs, heartbeat (need Firebase; skipped when it is not initialised)
 const allWorkers = [worker, feedbackWorker]; // the health check reads this array lazily
 const firebaseUp = getApps().length > 0;
-const health = createHealth({ db: firebaseUp ? getDatabase() : null, queues: [taskQueue], workers: allWorkers });
+const health = createHealth({ db: firebaseUp ? getDatabase() : null, queues: [taskQueue], workers: allWorkers, kumaPush: createKumaPush() });
 let notifier = null;
 let otp = null;
 let loginOtp = null;

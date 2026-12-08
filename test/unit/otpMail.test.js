@@ -21,10 +21,10 @@ test('new device mail: label, ua, Istanbul time', () => {
   assert.equal(m.subject, NEW_DEVICE_SUBJECT);
   assert.match(m.text, /Firefox on Linux/);
   assert.match(m.text, /15:00/); // 12:00 UTC = 15:00 TSI
-  assert.match(m.text, /şifrenizi hemen değiştirin/);
+  assert.match(m.text, /hemen yöneticinize bildirin/);
 });
 
-test('mailer: not configured rejects with SMTP_NOT_CONFIGURED; injected transport gets From "KDU <user>"', async () => {
+test('mailer: not configured rejects with SMTP_NOT_CONFIGURED; injected transport gets From "Kardu Servis <user>"', async () => {
   const none = createMailer({ env: {} });
   assert.equal(none.configured, false);
   await assert.rejects(none.send('a@x.test', { subject: 's', text: 't' }), { code: 'SMTP_NOT_CONFIGURED' });
@@ -32,7 +32,7 @@ test('mailer: not configured rejects with SMTP_NOT_CONFIGURED; injected transpor
   const m = createMailer({ env: { SMTP_USER: 'bot@x.test', SMTP_APP_PASSWORD: 'abcd efgh' }, transport: { sendMail: async (o) => { sent = o; return { messageId: 'id1', response: '250 ok', accepted: [o.to], rejected: [] }; } } });
   assert.equal(m.configured, true);
   const r = await m.send('a@x.test', { subject: 's', text: 't', html: 'h' });
-  assert.equal(sent.from, '"KDU" <bot@x.test>');
+  assert.equal(sent.from, '"Kardu Servis" <bot@x.test>');
   assert.equal(r.messageId, 'id1');
   assert.equal(m.describe().includes('abcd'), false); // credentials never described/logged
 });

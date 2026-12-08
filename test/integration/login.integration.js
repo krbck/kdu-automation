@@ -29,8 +29,8 @@ const GAP_S = 2; // LOGIN_OTP_EMAIL_GAP_SECONDS
 const WRONG_PER_DAY = 7;
 const SMTP_PORT = 2527;
 const SMTP_PASS = 'mock-app-pass-QWERTY';
-const SUBJ = 'KDU giriş kodunuz';
-const NEWDEV_SUBJ = 'KDU: Yeni cihaz eklendi';
+const SUBJ = 'Kardu Servis giriş kodunuz';
+const NEWDEV_SUBJ = 'Kardu Servis: Yeni cihaz eklendi';
 const SENT_MSG = 'Kayıtlıysa e-posta adresine bir kod gönderildi.';
 
 const mails = [];
@@ -51,8 +51,10 @@ function parseMail(source) {
   const headerEnd = source.search(/\r?\n\r?\n/);
   const headers = source.slice(0, headerEnd);
   const subjRaw = (headers.replace(/\r?\n[ \t]+/g, ' ').match(/^Subject: (.*)$/mi) || [])[1] || '';
-  const subject = subjRaw.replace(/=\?UTF-8\?([BQ])\?([^?]*)\?=/gi, (_, enc, t) => (enc.toUpperCase() === 'B'
-    ? Buffer.from(t, 'base64').toString('utf8') : Buffer.from(t.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8')));
+  // RFC 2047: adjacent encoded-words are joined without the whitespace between them, and a multi-byte
+  // character may be split across words, so decode to bytes first and UTF-8-decode the whole subject.
+  const subject = Buffer.from(subjRaw.replace(/\?=\s+=\?/g, '?==?').replace(/=\?UTF-8\?([BQ])\?([^?]*)\?=/gi, (_, enc, t) => (enc.toUpperCase() === 'B'
+    ? Buffer.from(t, 'base64').toString('latin1') : t.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))))), 'latin1').toString('utf8');
   const b = (headers.match(/boundary="?([^"\r\n;]+)"?/i) || [])[1];
   let text = '';
   if (b) { for (const part of source.split(`--${b}`)) if (/Content-Type: text\/plain/i.test(part)) text = decodePart(part.replace(/^\r?\n/, '')); } else text = decodePart(source.slice(headerEnd));
@@ -186,7 +188,7 @@ test('1. happy path across 2 pods: ONE code mail, generic answer, token only to 
   assert.equal(n.token, undefined);
   await H.sleep(1200); // a duplicate by the losing pod would show up here
   assert.equal(mailsFor(email, SUBJ).length, 1, 'exactly one code mail');
-  assert.match(mails[0].from, /"?KDU"? <kdu-bot@example.test>/);
+  assert.match(mails[0].from, /"?Kardu Servis"? <kdu-bot@example.test>/);
   const code = codeOf(email);
   assert.match(code, /^[0-9]{6}$/);
   const stored = await redis.get(`lotp:code:${l.anonUid}`);

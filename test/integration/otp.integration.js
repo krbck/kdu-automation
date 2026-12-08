@@ -36,8 +36,10 @@ function parseMail(source) {
   const headerEnd = source.search(/\r?\n\r?\n/);
   const headers = source.slice(0, headerEnd);
   const subjRaw = (headers.replace(/\r?\n[ \t]+/g, ' ').match(/^Subject: (.*)$/mi) || [])[1] || '';
-  const subject = subjRaw.replace(/=\?UTF-8\?([BQ])\?([^?]*)\?=/gi, (_, enc, t) => (enc.toUpperCase() === 'B'
-    ? Buffer.from(t, 'base64').toString('utf8') : Buffer.from(t.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))), 'latin1').toString('utf8')));
+  // RFC 2047: adjacent encoded-words are joined without the whitespace between them, and a multi-byte
+  // character may be split across words, so decode to bytes first and UTF-8-decode the whole subject.
+  const subject = Buffer.from(subjRaw.replace(/\?=\s+=\?/g, '?==?').replace(/=\?UTF-8\?([BQ])\?([^?]*)\?=/gi, (_, enc, t) => (enc.toUpperCase() === 'B'
+    ? Buffer.from(t, 'base64').toString('latin1') : t.replace(/_/g, ' ').replace(/=([0-9A-F]{2})/gi, (m, h) => String.fromCharCode(parseInt(h, 16))))), 'latin1').toString('utf8');
   const b = (headers.match(/boundary="?([^"\r\n;]+)"?/i) || [])[1];
   let text = '';
   if (b) {
@@ -64,8 +66,8 @@ function startSmtp() {
   return new Promise((r) => server.listen(SMTP_PORT, '127.0.0.1', () => r(server)));
 }
 const mailsFor = (email, subject) => mails.filter((m) => m.to.includes(email.toLowerCase()) && (!subject || m.subject === subject));
-const OTP_SUBJ = 'KDU yeni cihaz doğrulama kodunuz';
-const DEV_SUBJ = 'KDU: Yeni cihaz eklendi';
+const OTP_SUBJ = 'Kardu Servis yeni cihaz doğrulama kodunuz';
+const DEV_SUBJ = 'Kardu Servis: Yeni cihaz eklendi';
 const codeOf = (email) => { const m = mailsFor(email, OTP_SUBJ).at(-1); return m && (m.text.match(/Doğrulama kodunuz: (\d{6})/) || [])[1]; };
 
 // ---- pods ---------------------------------------------------------------------------------------
@@ -126,7 +128,7 @@ test.after(async () => {
   setTimeout(() => process.exit(), 200).unref();
 });
 
-test('1. burst of 6 requests across 2 pods: exactly one OTP mail per request, from "KDU <user>"', async () => {
+test('1. burst of 6 requests across 2 pods: exactly one OTP mail per request, from "Kardu Servis <user>"', async () => {
   const uids = ['b1', 'b2', 'b3', 'b4', 'b5', 'b6'];
   const emails = await Promise.all(uids.map((u) => mkUser(u)));
   await Promise.all(uids.map((u) => createReq(u, 'dev1')));
@@ -134,7 +136,7 @@ test('1. burst of 6 requests across 2 pods: exactly one OTP mail per request, fr
   await H.sleep(1500); // a duplicate send by the losing pod would show up here
   for (const e of emails) assert.equal(mailsFor(e, OTP_SUBJ).length, 1, `mail count for ${e}`);
   assert.equal(mails.length, 6);
-  assert.match(mails[0].from, /"?KDU"? <kdu-bot@example.test>/);
+  assert.match(mails[0].from, /"?Kardu Servis"? <kdu-bot@example.test>/);
   const n = await getNode(reqPath('b1', 'dev1'));
   assert.equal(n.attemptsLeft, 5);
   assert.equal(typeof n.statusAt, 'number');
