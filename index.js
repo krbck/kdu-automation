@@ -400,9 +400,11 @@ const setupBackground = () => {
       ['login-otp-reconcile', { every: 5 * 60 * 1000 }],
       ['sweep-anonymous-users', { every: 15 * 60 * 1000 }],
       ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
+      // Frequent: not kept in the completed-job history (it would push the other jobs out of it).
+      ['sync-signup-verification', { every: 30 * 1000 }, { removeOnComplete: true }],
     ];
-    for (const [id, repeat] of defs) {
-      maintenanceQueue.upsertJobScheduler(id, repeat, { name: id })
+    for (const [id, repeat, opts] of defs) {
+      maintenanceQueue.upsertJobScheduler(id, repeat, { name: id, ...(opts && { opts }) })
         .catch((e) => console.error(`[maintenance] scheduler ${id}:`, e.message));
     }
   };
