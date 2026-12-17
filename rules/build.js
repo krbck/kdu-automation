@@ -28,6 +28,8 @@ const KDU =
   `auth != null && ${NOT_ANON} && auth.token.email_verified === true && ` +
   `(auth.token.kdu === true${emailMatch ? ' || ' + emailMatch : ''})`;
 const IS_ADMIN = `auth != null && ${NOT_ANON} && root.child('admins/' + auth.uid).val() === true`;
+// Limited role: approves/rejects sign-ups and sets isAuthorized (enforced by the server), nothing else.
+const IS_USER_MANAGER = `${KDU} && root.child('user_access/' + auth.uid + '/userManager').val() === true`;
 const HEARTBEAT = "root.child('system/notifier/heartbeat')";
 
 // Business nodes used by the mobile app and/or kdu-automation: kdu() may read and write.
@@ -64,6 +66,7 @@ rules.user_access = {
     '.write': false,
     '.validate': "newData.hasChildren(['isAuthorized'])",
     isAuthorized: { '.validate': 'newData.isBoolean()' },
+    userManager: { '.validate': 'newData.isBoolean()' },
     $other: { '.validate': false },
   },
 };
@@ -89,18 +92,23 @@ rules.admin_requests = {
   $reqId: {
     '.write': `(${KDU}) && !data.exists() && newData.exists()`,
     // Two shapes. Record actions: table + recordKey (no uid). User actions: uid only
-    // (no table/recordKey/newData). The server whitelists tables (lib/adminRequest.js).
+    // (no table/recordKey/newData), plus isAuthorized (approve/set) and userManager (set). The server whitelists tables (lib/adminRequest.js).
     '.validate':
       "newData.hasChildren(['action', 'requestedBy', 'status', 'timestamp'])" +
       " && newData.child('requestedBy').val() === auth.uid" +
       " && newData.child('status').val() === 'pending'" +
       " && (" +
       "((newData.child('action').val() === 'UPDATE_RECORD' || newData.child('action').val() === 'DELETE_RECORD')" +
-      " && newData.hasChildren(['table', 'recordKey']) && !newData.hasChild('uid'))" +
-      " || ((newData.child('action').val() === 'APPROVE_USER' || newData.child('action').val() === 'REJECT_USER')" +
-      " && newData.hasChild('uid') && !newData.hasChild('table') && !newData.hasChild('recordKey') && !newData.hasChild('newData'))" +
+      " && newData.hasChildren(['table', 'recordKey']) && !newData.hasChild('uid') && !newData.hasChild('isAuthorized') && !newData.hasChild('userManager'))" +
+      " || ((newData.child('action').val() === 'APPROVE_USER' || newData.child('action').val() === 'REJECT_USER' || newData.child('action').val() === 'SET_USER_ACCESS')" +
+      " && newData.hasChild('uid') && !newData.hasChild('table') && !newData.hasChild('recordKey') && !newData.hasChild('newData')" +
+      " && (newData.child('action').val() !== 'REJECT_USER' || !newData.hasChild('isAuthorized'))" +
+      " && (newData.child('action').val() === 'SET_USER_ACCESS' || !newData.hasChild('userManager'))" +
+      " && (newData.child('action').val() !== 'SET_USER_ACCESS' || newData.hasChild('isAuthorized') || newData.hasChild('userManager')))" +
       ")",
-    action: { '.validate': "newData.isString() && (newData.val() === 'UPDATE_RECORD' || newData.val() === 'DELETE_RECORD' || newData.val() === 'APPROVE_USER' || newData.val() === 'REJECT_USER')" },
+    action: { '.validate': "newData.isString() && (newData.val() === 'UPDATE_RECORD' || newData.val() === 'DELETE_RECORD' || newData.val() === 'APPROVE_USER' || newData.val() === 'REJECT_USER' || newData.val() === 'SET_USER_ACCESS')" },
+    isAuthorized: { '.validate': 'newData.isBoolean()' },
+    userManager: { '.validate': 'newData.isBoolean()' },
     table: { '.validate': 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 64' },
     recordKey: { '.validate': 'newData.isString() && newData.val().length >= 1 && newData.val().length <= 128' },
     uid: { '.validate': "newData.isString() && newData.val().length >= 1 && newData.val().length <= 128 && newData.val().matches(/^[A-Za-z0-9_-]+$/)" },
@@ -142,7 +150,7 @@ rules.notify_fallback_log = {
 
 // Pending users (no claim yet) may register exactly once, for their own uid only.
 rules.signup_requests = {
-  '.read': IS_ADMIN,
+  '.read': `(${IS_ADMIN}) || (${IS_USER_MANAGER})`,
   $uid: {
     '.write': `auth != null && ${NOT_ANON} && auth.uid === $uid && !data.exists() && newData.exists()`,
     '.validate': "newData.hasChildren(['email', 'displayName', 'createdAt'])",

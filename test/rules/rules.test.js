@@ -612,3 +612,34 @@ test('system/notify_fallback/lastReconciledAt and notify_state stay server-only'
     await assertFails(read(db, 'notify_state'));
   }
 });
+
+// ---- user manager role (user_access/{uid}/userManager) ----
+
+test('user manager: reads signup_requests; a non-true flag, an unapproved or anonymous session does not', async () => {
+  await seed({
+    user_access: { m1: { isAuthorized: false, userManager: true }, m2: { userManager: false }, m3: { userManager: 'true' } },
+    signup_requests: { newUid: { email: 'e', displayName: 'd', createdAt: 1 } },
+  });
+  await assertSucceeds(read(kdu('m1'), 'signup_requests'));
+  await assertFails(read(kdu('m2'), 'signup_requests'));
+  await assertFails(read(kdu('m3'), 'signup_requests'));
+  await assertFails(read(pending('m1'), 'signup_requests'));
+  await assertFails(read(env.authenticatedContext('m1', { firebase: { sign_in_provider: 'anonymous' } }).database(), 'signup_requests'));
+  // the role cannot be self-assigned, and gives no other access
+  await assertFails(write(kdu('m2'), 'user_access/m2/userManager', true));
+  await assertFails(write(kdu('m1'), 'admins/m1', true));
+  await assertFails(read(kdu('m1'), 'admin_requests'));
+});
+
+test('admin_requests: SET_USER_ACCESS and access flags shape', async () => {
+  const db = kdu('kduUser');
+  const set = { action: 'SET_USER_ACCESS', uid: 'target1', requestedBy: 'kduUser', timestamp: 1, status: 'pending' };
+  await assertSucceeds(write(db, 'admin_requests/s1', { ...set, isAuthorized: true }));
+  await assertSucceeds(write(db, 'admin_requests/s2', { ...set, userManager: false }));
+  await assertSucceeds(write(db, 'admin_requests/s3', { ...set, action: 'APPROVE_USER', isAuthorized: true }));
+  const rec = { action: 'DELETE_RECORD', table: 'clients', recordKey: 'c', requestedBy: 'kduUser', timestamp: 1, status: 'pending' };
+  const bad = [set, { ...set, isAuthorized: 'true' }, { ...set, userManager: 1 }, { ...set, isAuthorized: true, table: 'users' },
+    { ...set, action: 'APPROVE_USER', userManager: true }, { ...set, action: 'REJECT_USER', isAuthorized: true },
+    { ...rec, isAuthorized: true }, { ...rec, userManager: true }];
+  for (const [i, b] of bad.entries()) await assertFails(write(db, `admin_requests/b${i}`, b));
+});

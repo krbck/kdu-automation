@@ -49,6 +49,9 @@
         "isAuthorized": {
           ".validate": "newData.isBoolean()"
         },
+        "userManager": {
+          ".validate": "newData.isBoolean()"
+        },
         "$other": {
           ".validate": false
         }
@@ -80,9 +83,15 @@
       ],
       "$reqId": {
         ".write": "(auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && auth.token.email_verified === true && (auth.token.kdu === true || auth.token.email === 'burakkarabacak2002@gmail.com' || auth.token.email === 'byrmkrbck1991@gmail.com' || auth.token.email === 'cinarmurat37@gmail.com' || auth.token.email === 'erkankarabacak61@gmail.com' || auth.token.email === 'kmly72@gmail.com' || auth.token.email === 'onursalkarabacak@gmail.com' || auth.token.email === 'seyithan.mehmet1907@gmail.com')) && !data.exists() && newData.exists()",
-        ".validate": "newData.hasChildren(['action', 'requestedBy', 'status', 'timestamp']) && newData.child('requestedBy').val() === auth.uid && newData.child('status').val() === 'pending' && (((newData.child('action').val() === 'UPDATE_RECORD' || newData.child('action').val() === 'DELETE_RECORD') && newData.hasChildren(['table', 'recordKey']) && !newData.hasChild('uid')) || ((newData.child('action').val() === 'APPROVE_USER' || newData.child('action').val() === 'REJECT_USER') && newData.hasChild('uid') && !newData.hasChild('table') && !newData.hasChild('recordKey') && !newData.hasChild('newData')))",
+        ".validate": "newData.hasChildren(['action', 'requestedBy', 'status', 'timestamp']) && newData.child('requestedBy').val() === auth.uid && newData.child('status').val() === 'pending' && (((newData.child('action').val() === 'UPDATE_RECORD' || newData.child('action').val() === 'DELETE_RECORD') && newData.hasChildren(['table', 'recordKey']) && !newData.hasChild('uid') && !newData.hasChild('isAuthorized') && !newData.hasChild('userManager')) || ((newData.child('action').val() === 'APPROVE_USER' || newData.child('action').val() === 'REJECT_USER' || newData.child('action').val() === 'SET_USER_ACCESS') && newData.hasChild('uid') && !newData.hasChild('table') && !newData.hasChild('recordKey') && !newData.hasChild('newData') && (newData.child('action').val() !== 'REJECT_USER' || !newData.hasChild('isAuthorized')) && (newData.child('action').val() === 'SET_USER_ACCESS' || !newData.hasChild('userManager')) && (newData.child('action').val() !== 'SET_USER_ACCESS' || newData.hasChild('isAuthorized') || newData.hasChild('userManager'))))",
         "action": {
-          ".validate": "newData.isString() && (newData.val() === 'UPDATE_RECORD' || newData.val() === 'DELETE_RECORD' || newData.val() === 'APPROVE_USER' || newData.val() === 'REJECT_USER')"
+          ".validate": "newData.isString() && (newData.val() === 'UPDATE_RECORD' || newData.val() === 'DELETE_RECORD' || newData.val() === 'APPROVE_USER' || newData.val() === 'REJECT_USER' || newData.val() === 'SET_USER_ACCESS')"
+        },
+        "isAuthorized": {
+          ".validate": "newData.isBoolean()"
+        },
+        "userManager": {
+          ".validate": "newData.isBoolean()"
         },
         "table": {
           ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 64"
@@ -147,7 +156,7 @@
       }
     },
     "signup_requests": {
-      ".read": "auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && root.child('admins/' + auth.uid).val() === true",
+      ".read": "(auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && root.child('admins/' + auth.uid).val() === true) || (auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && auth.token.email_verified === true && (auth.token.kdu === true || auth.token.email === 'burakkarabacak2002@gmail.com' || auth.token.email === 'byrmkrbck1991@gmail.com' || auth.token.email === 'cinarmurat37@gmail.com' || auth.token.email === 'erkankarabacak61@gmail.com' || auth.token.email === 'kmly72@gmail.com' || auth.token.email === 'onursalkarabacak@gmail.com' || auth.token.email === 'seyithan.mehmet1907@gmail.com') && root.child('user_access/' + auth.uid + '/userManager').val() === true)",
       "$uid": {
         ".write": "auth != null && auth.token.firebase.sign_in_provider !== 'anonymous' && auth.uid === $uid && !data.exists() && newData.exists()",
         ".validate": "newData.hasChildren(['email', 'displayName', 'createdAt'])",
