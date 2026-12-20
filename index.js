@@ -380,7 +380,7 @@ const setupBackground = () => {
     defaultJobOptions: { removeOnComplete: { age: 24 * 3600, count: 200 }, removeOnFail: { age: 7 * 24 * 3600 } },
   });
   maintenanceQueue.on('error', (e) => console.error('[maintenance-queue] error:', e.message));
-  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded, otpReconcile: otp.reconcile, loginReconcile: loginOtp.reconcile, loginSweep: loginOtp.sweepAnonymousUsers });
+  const maintenance = createMaintenance({ db, auth: getAuth(), reofferStranded: notifier.reofferStranded, sendReminders: () => notifier.sendReminders(), otpReconcile: otp.reconcile, loginReconcile: loginOtp.reconcile, loginSweep: loginOtp.sweepAnonymousUsers });
   const maintenanceWorker = new Worker('maintenance-queue', async (job) => {
     const fn = maintenance.jobs[job.name];
     if (!fn) throw new Error(`unknown maintenance job ${job.name}`);
@@ -399,6 +399,7 @@ const setupBackground = () => {
       ['otp-reconcile', { every: 5 * 60 * 1000 }],
       ['login-otp-reconcile', { every: 5 * 60 * 1000 }],
       ['sweep-anonymous-users', { every: 15 * 60 * 1000 }],
+      ['remind-waiting-tasks', { pattern: '30 9 * * *', tz: 'Europe/Istanbul' }],
       ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
       // Frequent: not kept in the completed-job history (it would push the other jobs out of it).
       ['sync-signup-verification', { every: 30 * 1000 }, { removeOnComplete: true }],
