@@ -399,7 +399,8 @@ const setupBackground = () => {
       ['otp-reconcile', { every: 5 * 60 * 1000 }],
       ['login-otp-reconcile', { every: 5 * 60 * 1000 }],
       ['sweep-anonymous-users', { every: 15 * 60 * 1000 }],
-      ['remind-waiting-tasks', { pattern: '30 9 * * *', tz: 'Europe/Istanbul' }],
+      // Mondays 09:30. The hourly repeats only catch up after downtime: a reminder goes out once per week.
+      ['remind-waiting-tasks', { pattern: '30 9-17 * * 1', tz: 'Europe/Istanbul' }],
       ['cleanup-unverified-users', { pattern: '0 3 * * *', tz: 'Europe/Istanbul' }],
       // Frequent: not kept in the completed-job history (it would push the other jobs out of it).
       ['sync-signup-verification', { every: 30 * 1000 }, { removeOnComplete: true }],
